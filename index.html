@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Panel de Control – Permisos & Auditoría</title>
+
+  <!-- PWA -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#121212">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Panel Auditoría">
+  <link rel="apple-touch-icon" href="icon-192.png">
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root{
+      --bg:#121212; --panel:#1e1e1e; --panel2:#151515;
+      --cian:#00e5ff; --ambar:#ffae00; --ok:#43ff6b; --err:#ff5252;
+      --borde:#333; --texto:#e0e0e0; --muted:#9aa9b1;
+    }
+    body{background:var(--bg);color:var(--texto);font-family:Arial;margin:0;padding:24px;}
+    h2{color:var(--cian);margin:0 0 8px;}
+    h3{color:var(--ambar);margin:28px 0 10px;}
+    h4{margin:8px 0 8px;}
+    .sub{color:#bbb;font-size:13px;margin-bottom:14px}
+
+    /* Inputs y botones */
+    .input-box{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:15px}
+    input,select{padding:10px;border-radius:8px;border:none;width:260px;font-size:14px;background:#fff;color:#000}
+    button{background:var(--cian);color:#000;border:none;padding:10px 16px;border-radius:10px;cursor:pointer;font-weight:bold;transition:.2s}
+    button:hover{background:#00bcd4}
+
+    /* Barra de acciones (buscador + botones) */
+    .actions-bar{
+      display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;
+      margin:14px 0 10px;
+    }
+    #buscarLog{padding:12px;border-radius:12px;border:none;background:#fff;color:#000;text-align:center;font-weight:600}
+
+    /* Botón píldora para alternar ranking */
+    .pill{
+      background:var(--ambar);color:#000;border-radius:999px;padding:10px 14px;
+      font-weight:800;display:inline-flex;gap:8px;align-items:center;border:none
+    }
+    .pill:hover{filter:brightness(0.95)}
+
+    /* Contenedor scroll horizontal estilo app */
+    .tabla-responsive{
+      width:100%;overflow-x:auto;border-radius:12px;border:1px solid var(--borde);
+      background:var(--panel);-webkit-overflow-scrolling:touch;box-shadow:inset 0 0 8px #0007;margin:8px 0 14px
+    }
+    .tabla-responsive::after{
+      content:'↔️ Desliza para ver más';display:block;text-align:center;color:#888;font-size:12px;padding:6px
+    }
+
+    /* Tablas */
+    table{width:100%;border-collapse:collapse;min-width:700px}
+    th,td{border:1px solid var(--borde);padding:8px 6px;white-space:nowrap;font-size:13px;text-align:center;vertical-align:middle}
+    th{background:#00e5ff33;color:var(--cian);position:sticky;top:0;z-index:2}
+    #tablaLogs th{background:#ffae0033;color:var(--ambar)}
+    td{color:#ddd}
+
+    .ok{color:var(--ok)} .err{color:var(--err)} .zona{color:var(--ambar)}
+    a.mapa-link{color:var(--cian);text-decoration:none} a.mapa-link:hover{text-decoration:underline}
+
+    /* Modal */
+    #modalLimpieza{display:none;position:fixed;inset:0;background:#000c;justify-content:center;align-items:center;z-index:10}
+    .modal-content{background:var(--panel);padding:20px;border-radius:12px;width:92%;max-width:420px}
+    label{display:block;margin:8px 0 4px}
+    input[type="date"]{width:100%;padding:8px;border-radius:8px;border:none}
+
+    /* Gráfico */
+    #graficoDiario{background:var(--panel);border-radius:12px;padding:10px}
+
+    /* Móvil */
+    @media (max-width:768px){
+      body{padding:12px;overflow-x:hidden}
+      h2,h3{text-align:center}
+      .input-box{flex-direction:column}
+      input,select,button{width:100%;font-size:15px}
+      .actions-bar{grid-template-columns:1fr;gap:8px}
+    }
+  </style>
+</head>
+<body>
+
+  <h2>Administrar Accesos a Planos</h2>
+  <div class="sub">Controla qué correos pueden consultar planos y cuál es su rango permitido.</div>
+
+  <div class="input-box">
+    <input type="email" id="correo" placeholder="correo@tecnoglass.com">
+    <input type="number" id="rango" placeholder="Rango (m)" min="0" value="700">
+    <select id="sinDistancia">
+      <option value="false">Con restricción</option>
+      <option value="true">Sin restricción</option>
+    </select>
+    <button onclick="agregarCorreo()">Agregar</button>
+  </div>
+
+  <h3>Mapa de Rango de Permisos</h3>
+  <div id="mapaRango" style="height:400px;border-radius:12px;overflow:hidden;margin-top:10px;"></div>
+  <div id="panelRango" style="background:#1e1e1e;padding:12px;border-top:2px solid #00e5ff;text-align:center;border-radius:12px;margin-top:8px">
+    <b>Centro:</b> <span id="coords">11.0380, -74.8241</span> |
+    <b>Radio:</b> <span id="radioVal">1500</span> m<br>
+    <input type="range" id="radioInput" min="100" max="3000" step="50" value="1500" style="width:260px;margin-top:6px">
+  </div>
+
+  <div class="tabla-responsive">
+    <table id="tablaPermisos">
+      <thead>
+        <tr>
+          <th>Correo</th><th>Activo</th><th>Sin Distancia</th><th>Rango (m)</th><th>Acción</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <h3>Auditoría de Actividades</h3>
+  <div class="sub">Registra consultas a la API y aperturas de planos desde la app principal.</div>
+
+  <div class="actions-bar">
+    <input type="text" id="buscarLog" placeholder="Filtrar por nombre, correo o acción…">
+    <button id="btnExport" onclick="exportarLogs()">⬇️ Exportar CSV</button>
+    <button id="btnClean" onclick="abrirModal()">🧹 Limpiar registros</button>
+  </div>
+
+  <div class="tabla-responsive">
+    <table id="tablaLogs">
+      <thead>
+        <tr>
+          <th>Fecha</th>
+          <th>Correo</th>
+          <th>Nombre</th>
+          <th>Acción</th>
+          <th>Resultado</th>
+          <th>Duración (s)</th>
+          <th>Duración (min)</th>
+          <th>Distancia (m)</th>
+          <th>Ubicación</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <!-- Modal limpieza -->
+<div id="modalLimpieza">
+  <div class="modal-content">
+    <h3>🧹 Eliminar registros</h3>
+
+    <label>Desde:</label>
+    <input type="date" id="fechaInicio">
+
+    <label>Hasta:</label>
+    <input type="date" id="fechaFin">
+
+    <label>Tipo de acción:</label>
+    <select id="tipoAccion" onchange="mostrarCampoResultado()">
+      <option value="todos">Todas</option>
+      <option value="Consulta API">Consulta API</option>
+      <option value="Consulta Planos">Consulta Planos</option>
+      <option value="resultado">Por resultado</option>
+    </select>
+
+    <!-- 🔹 Campo adicional que aparece solo cuando seleccionas "Por resultado" -->
+    <div id="campoResultado" style="display:none; margin-top:10px;">
+      <label>Resultado a eliminar:</label>
+      <input type="text" id="valorResultado" placeholder="Ej: Error, Exito, Sin autorización..." style="width:100%;padding:8px;border-radius:8px;border:none;">
+    </div>
+
+    <div style="margin-top:15px;display:flex;gap:10px;justify-content:flex-end;">
+      <button onclick="cerrarModal()">Cancelar</button>
+      <button style="background:#ff5252;color:white;" onclick="eliminarPorRango()">Eliminar</button>
+    </div>
+  </div>
+</div>
+
+
+  <!-- Dashboard -->
+  <h3>📊 Estadísticas de Consumo</h3>
+  <div style="display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start">
+    <canvas id="graficoDiario" style="max-width:720px;flex:1 1 360px"></canvas>
+    <div style="flex:1 1 320px">
+      <h4>🏆 Usuarios más activos</h4>
+      <!-- botón píldora -->
+      <button id="botonCambioRanking" class="pill" title="Cambiar vista">
+        🔁 Cambiar vista (Nombre / Correo)
+      </button>
+      <div class="tabla-responsive">
+        <table id="tablaRanking">
+          <thead>
+            <tr>
+              <th id="thUsuario">Usuario</th>
+              <th>Total</th><th>API</th><th>Planos</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ================== FIREBASE CONFIG ================== */
+const firebaseConfig={
+  apiKey:"AIzaSyAB4UlwaVJzc4U4VbmddLf4mejKAOvTufw",
+  authDomain:"hornosapp-60887.firebaseapp.com",
+  databaseURL:"https://hornosapp-60887-default-rtdb.firebaseio.com",
+  projectId:"hornosapp-60887"
+};
+firebase.initializeApp(firebaseConfig);
+const db=firebase.database();
+
+/* ================== MAPA (global para guardarRangoFirebase) ================== */
+let marcador=null, circulo=null;
+
+/* ================== PERMISOS ================== */
+const cuerpoPermisos=document.querySelector('#tablaPermisos tbody');
+
+function cargarCorreos(){
+  cuerpoPermisos.innerHTML='';
+  db.ref('permisos').once('value',snap=>{
+    const data=snap.val()||{};
+    Object.keys(data).forEach(key=>{
+      const correo=key.replace(/,/g,'.');
+      const info=data[key]||{};
+      const activo=info===true?true:(info.activo??true);
+      const sinDistancia=info.sinDistancia??false;
+      const radio_metros=info.radio_metros??info.rango??700;
+      const tr=document.createElement('tr');
+      tr.innerHTML=`
+        <td>${correo}</td>
+        <td><input type="checkbox" ${activo?'checked':''} id="a_${key}"></td>
+        <td><input type="checkbox" ${sinDistancia?'checked':''} id="d_${key}"></td>
+        <td><input type="number" value="${radio_metros}" id="r_${key}" min="0" style="width:90px"></td>
+        <td>
+          <button onclick="guardarCambios('${correo}')">💾 Guardar</button>
+          <button style="background:#ff5252;color:#fff" onclick="eliminarCorreo('${correo}')">🗑️ Eliminar</button>
+        </td>`;
+      cuerpoPermisos.appendChild(tr);
+    });
+  });
+}
+
+function agregarCorreo(){
+  const correo=document.getElementById('correo').value.trim().toLowerCase();
+  const radio_metros=parseInt(document.getElementById('rango').value)||700;
+  const sinDistancia=document.getElementById('sinDistancia').value==="true";
+  if(!correo){alert('⚠️ Ingresa un correo válido.');return;}
+  const clave=correo.replace(/\./g,',');
+  db.ref('permisos/'+clave).set({activo:true,sinDistancia,radio_metros})
+    .then(()=>{alert('✅ Correo agregado');document.getElementById('correo').value='';cargarCorreos();})
+    .catch(err=>alert('Error: '+err.message));
+}
+
+function guardarCambios(correo){
+  const clave=correo.replace(/\./g,',');
+  const activo=document.getElementById('a_'+clave).checked;
+  const sinDistancia=document.getElementById('d_'+clave).checked;
+  const radio_metros=parseInt(document.getElementById('r_'+clave).value)||700;
+  db.ref('permisos/'+clave).set({activo,sinDistancia,radio_metros})
+    .then(()=>alert(`✅ Cambios guardados para ${correo}`))
+    .catch(err=>alert('Error: '+err.message));
+}
+
+function eliminarCorreo(correo){
+  if(!confirm(`¿Eliminar acceso para ${correo}?`))return;
+  const clave=correo.replace(/\./g,',');
+  db.ref('permisos/'+clave).remove().then(()=>{alert('❌ Eliminado');cargarCorreos();});
+}
+
+cargarCorreos();
+
+/* ================== AUDITORÍA ================== */
+const cuerpoLogs=document.querySelector('#tablaLogs tbody');
+let logsData=[];
+
+function estimarNombre(correo){
+  if(!correo) return "Sin nombre";
+  const base=correo.split("@")[0].replace(/\./g," ");
+  return base.split(" ").map(w=>w.charAt(0).toUpperCase()+w.slice(1)).join(" ");
+}
+
+function renderLogs(){
+  const filtro=(document.getElementById('buscarLog').value||'').toLowerCase();
+  cuerpoLogs.innerHTML='';
+  logsData.filter(l=>{
+    const nombre=(l.nombre&&l.nombre.trim())?l.nombre.trim():estimarNombre(l.correo);
+    return !filtro ||
+      [l.correo, nombre, l.accion, l.resultado, l.distancia, l.duracion_seg]
+        .some(v=>v && v.toString().toLowerCase().includes(filtro));
+  })
+    .forEach(l=>{
+      const tr=document.createElement('tr');
+      const color=l.resultado==='Exito' ? 'ok' : (l.resultado?.includes('zona') ? 'zona' : 'err');
+      const nombre=(l.nombre && l.nombre.trim()) ? l.nombre.trim() : estimarNombre(l.correo);
+      const enlace=(l.lat&&l.lon)?`<a class="mapa-link" target="_blank" href="https://www.google.com/maps?q=${l.lat},${l.lon}">📍 Ver mapa</a>`:'-';
+      const durSeg=Number(l.duracion_seg)||0;
+      const durMin=durSeg>0?(durSeg/60).toFixed(1):'-';
+      tr.innerHTML=`
+        <td>${new Date(l.fecha).toLocaleString('es-CO',{hour12:true})}</td>
+        <td>${l.correo||'-'}</td>
+        <td>${nombre}</td>
+        <td>${l.accion||'-'}</td>
+        <td class="${color}">${l.resultado||'-'}</td>
+        <td>${durSeg}</td>
+        <td>${durMin}</td>
+        <td>${l.distancia?Math.round(l.distancia):'-'}</td>
+        <td>${enlace}</td>`;
+      cuerpoLogs.appendChild(tr);
+    });
+}
+
+document.getElementById('buscarLog').addEventListener('input',renderLogs);
+
+/* Exportar CSV */
+function exportarLogs(){
+  if(!logsData.length){alert('No hay registros.');return;}
+  const header=["Fecha","Correo","Nombre","Acción","Resultado","Duración (s)","Duración (min)","Distancia (m)","Lat","Lon"];
+  const rows=logsData.map(l=>[
+    new Date(l.fecha).toLocaleString('es-CO',{hour12:true}),
+    l.correo||'-',
+    (l.nombre && l.nombre.trim()) ? l.nombre.trim() : estimarNombre(l.correo),
+    l.accion||'-',
+    l.resultado||'-',
+    l.duracion_seg||'-',
+    l.duracion_seg ? (l.duracion_seg/60).toFixed(1) : '-',
+    l.distancia?Math.round(l.distancia):'-',
+    l.lat||'-',l.lon||'-'
+  ]);
+  const csv=[header,...rows].map(r=>r.join(',')).join('\n');
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='auditoria_planos.csv';a.click();
+}
+
+/* Modal limpieza */
+function abrirModal(){document.getElementById('modalLimpieza').style.display='flex'}
+function cerrarModal(){document.getElementById('modalLimpieza').style.display='none'}
+async function eliminarPorRango(){
+  const fi=document.getElementById('fechaInicio').value;
+  const ff=document.getElementById('fechaFin').value;
+  const tipo=document.getElementById('tipoAccion').value;
+  const valorResultado=(document.getElementById('valorResultado')?.value||'').toLowerCase().trim();
+
+  if(!fi||!ff){alert("⚠️ Selecciona fechas válidas.");return;}
+  if(tipo==="resultado" && !valorResultado){
+    alert("⚠️ Debes escribir un texto en 'Resultado a eliminar'.");
+    return;
+  }
+
+  if(!confirm("¿Eliminar los registros seleccionados?")) return;
+
+  const ini=new Date(fi+"T00:00:00"), fin=new Date(ff+"T23:59:59");
+  const snap=await db.ref('logs_usuarios').once('value');
+  const data=snap.val()||{}; let eliminados=0;
+
+  for(const [k,l] of Object.entries(data)){
+    const f=new Date(l.fecha);
+    const dentroRango=(f>=ini && f<=fin);
+
+    let coincideAccion = false;
+    if(tipo==="todos"){ coincideAccion = true; }
+    else if(tipo==="resultado"){ 
+      coincideAccion = l.resultado && l.resultado.toLowerCase().includes(valorResultado);
+    }
+    else{ coincideAccion = l.accion === tipo; }
+
+    if(dentroRango && coincideAccion){
+      await db.ref('logs_usuarios/'+k).remove();
+      eliminados++;
+    }
+  }
+
+  alert(`🧹 Eliminados ${eliminados} registros.`);
+  cerrarModal();
+  cargarLogs();
+}
+
+function mostrarCampoResultado() {
+  const tipo = document.getElementById('tipoAccion').value;
+  const campo = document.getElementById('campoResultado');
+  if (tipo === 'resultado') {
+    campo.style.display = 'block';
+  } else {
+    campo.style.display = 'none';
+    document.getElementById('valorResultado').value = ''; // limpia el campo
+  }
+}
+
+/* ================== ESTADÍSTICAS (gráfico + ranking) ================== */
+let chart=null;
+let mostrarPorNombre=true;
+
+document.getElementById('botonCambioRanking').addEventListener('click',()=>{
+  mostrarPorNombre=!mostrarPorNombre;
+  generarEstadisticas();
+});
+
+function generarEstadisticas(){
+  if(!logsData.length) return;
+
+  const resumen={}, ranking={};
+
+  logsData.forEach(l=>{
+    const dia=(new Date(l.fecha)).toISOString().slice(0,10);
+    const tipo=l.accion?.includes("API") ? "API" : "Planos";
+
+    // contador diario
+    if(!resumen[dia]) resumen[dia]={API:0,Planos:0};
+    resumen[dia][tipo]++;
+
+    // id de agrupación (nombre preferido, si no correo estimado)
+    const nombreReal=(l.nombre && l.nombre.trim()!=="") ? l.nombre.trim().toUpperCase() : "";
+    const nombreBase=estimarNombre(l.correo);
+    const id = mostrarPorNombre ? (nombreReal || nombreBase) : (l.correo || "Desconocido");
+
+    if(!ranking[id]) ranking[id]={total:0,API:0,Planos:0};
+    ranking[id].total++; ranking[id][tipo]++;
+  });
+
+  // gráfico
+  const labels=Object.keys(resumen).sort();
+  const apiData=labels.map(d=>resumen[d].API);
+  const planosData=labels.map(d=>resumen[d].Planos);
+
+  if(chart) chart.destroy();
+  const ctx=document.getElementById("graficoDiario").getContext("2d");
+  chart=new Chart(ctx,{
+    type:"bar",
+    data:{labels,
+      datasets:[
+        {label:"Consultas API",data:apiData,backgroundColor:"#00e5ff"},
+        {label:"Consultas Planos",data:planosData,backgroundColor:"#ffae00"}
+      ]},
+    options:{
+      plugins:{legend:{labels:{color:"#fff"}}},
+      scales:{x:{ticks:{color:"#fff"}},y:{ticks:{color:"#fff"},beginAtZero:true}}
+    }
+  });
+
+  // ranking
+  const thUsuario=document.getElementById('thUsuario');
+  thUsuario.textContent = mostrarPorNombre ? 'Nombre' : 'Correo';
+
+  const tbody=document.querySelector("#tablaRanking tbody");
+  tbody.innerHTML='';
+  Object.entries(ranking)
+    .map(([usuario,datos])=>({usuario,...datos}))
+    .sort((a,b)=>b.total-a.total)
+    .forEach(r=>{
+      const tr=document.createElement('tr');
+      tr.innerHTML=`<td>${r.usuario}</td><td>${r.total}</td><td>${r.API}</td><td>${r.Planos}</td>`;
+      tbody.appendChild(tr);
+    });
+}
+
+/* Carga en vivo */
+function cargarLogs(){
+  db.ref('logs_usuarios').limitToLast(1000).on('value',snap=>{
+    const data=snap.val()||{};
+    logsData=Object.values(data)
+      .map(l=>{
+        if(l && l.fecha && !String(l.fecha).includes(':')){
+          l.fecha = l.fecha+' '+new Date().toLocaleTimeString('es-CO',{hour12:true});
+        }
+        return l;
+      })
+      .sort((a,b)=>new Date(b.fecha)-new Date(a.fecha));
+    renderLogs();
+    generarEstadisticas();
+  });
+}
+cargarLogs();
+
+/* ================== MAPA DE RADIO DE PERMISOS ================== */
+document.addEventListener("DOMContentLoaded", ()=>{
+  let lat=11.036216, lon=-74.82697, radio=1500;
+  const mapa=L.map('mapaRango').setView([lat,lon],16);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(mapa);
+
+  marcador=L.marker([lat,lon],{draggable:true})
+    .addTo(mapa).bindPopup("📍 Centro del radio autorizado").openPopup();
+
+  circulo=L.circle([lat,lon],{
+    color:'#00e5ff',fillColor:'#00e5ff55',fillOpacity:0.3,radius:radio
+  }).addTo(mapa);
+
+  const coordsLabel=document.getElementById("coords");
+  const radioLabel=document.getElementById("radioVal");
+  const radioInput=document.getElementById("radioInput");
+
+  function actualizarInfo(){
+    const pos=marcador.getLatLng();
+    coordsLabel.textContent=pos.lat.toFixed(6)+", "+pos.lng.toFixed(6);
+    radioLabel.textContent=Math.round(circulo.getRadius());
+  }
+  marcador.on('move',e=>{circulo.setLatLng(e.latlng);actualizarInfo();});
+  radioInput.addEventListener("input",e=>{circulo.setRadius(Number(e.target.value));actualizarInfo();});
+  actualizarInfo();
+});
+
+/* Para guardar desde otro flujo si lo necesitas */
+function guardarRangoFirebase(correo){
+  if(!marcador || !circulo) return;
+  const clave=correo.replace(/\./g,',');
+  const pos=marcador.getLatLng();
+  const nuevoRadio=Math.round(circulo.getRadius());
+  db.ref('permisos/'+clave+'/ubicacion').set({lat:pos.lat,lon:pos.lng,radio_metros:nuevoRadio})
+    .then(()=>alert("✅ Rango actualizado para "+correo));
+}
+
+/* ================== SERVICE WORKER ================== */
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./service-worker.js')
+    .then(()=>console.log('✅ Service Worker registrado'))
+    .catch(err=>console.log('Error SW:',err));
+}
+</script>
+</body>
+</html>
